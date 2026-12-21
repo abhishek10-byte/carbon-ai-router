@@ -1,69 +1,75 @@
-import os
+﻿import os
 import time
 import httpx
 from fastapi import FastAPI
+from pydantic import BaseModel
 
-app = FastAPI()
+app = FastAPI(title="Carbon- & Cost-Aware AI Router")
 
 CLUSTERS = {
     "cluster-a": {
-        "url": os.getenv("CLUSTER_A_URL", "http://127.0.0.1:18081"),
-        "carbon_g_per_kwh": float(os.getenv("CLUSTER_A_CARBON", "420")),
-        "cost_per_1k": float(os.getenv("CLUSTER_A_COST", "0.0040")),
+        "url": os.getenv("CLUSTER_A_URL", "http://127.0.0.1:18081/infer"),
+        "carbon_g_per_kwh": 320.0,
+        "cost_per_1k": 0.008,
     },
     "cluster-b": {
-        "url": os.getenv("CLUSTER_B_URL", "http://127.0.0.1:18082"),
-        "carbon_g_per_kwh": float(os.getenv("CLUSTER_B_CARBON", "110")),
-        "cost_per_1k": float(os.getenv("CLUSTER_B_COST", "0.0028")),
+        "url": os.getenv("CLUSTER_B_URL", "http://127.0.0.1:18082/infer"),
+        "carbon_g_per_kwh": 110.0,
+        "cost_per_1k": 0.005,
     },
 }
 
-CARBON_WEIGHT = float(os.getenv("CARBON_WEIGHT", "0.7"))
-COST_WEIGHT = float(os.getenv("COST_WEIGHT", "0.3"))
+METRICS = {
+    name: {"requests": 0, "total_score": 0.0}
+    for name in CLUSTERS
+}
 
+class RouteRequest(BaseModel):
+    prompt: str
 
 def score_cluster(cfg: dict) -> float:
     carbon_norm = cfg["carbon_g_per_kwh"] / 500.0
     cost_norm = cfg["cost_per_1k"] / 0.01
-    return (CARBON_WEIGHT * carbon_norm) + (COST_WEIGHT * cost_norm)
-
-
-@app.get("/healthz")
-def healthz():
-    return {"status": "ok", "clusters": list(CLUSTERS.keys())}
-
-
-@app.post("/route")
-async def route(payload: dict):
-    chosen_name, chosen_cfg = min(CLUSTERS.items(), key=lambda kv: score_cluster(kv[1]))
-    start = time.perf_counter()
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(f"{chosen_cfg['url']}/infer", json=payload)
-        resp.raise_for_status()
-    elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
-    return {
-        "selected_cluster": chosen_name,
-        "score": round(score_cluster(chosen_cfg), 4),
-        "elapsed_ms": elapsed_ms,
-        "backend_response": resp.json(),
-    }
-
-
-@app.get("/clusters")
-def get_clusters():
-    return {
-        name: {**cfg, "score": round(score_cluster(cfg), 4)}
-        for name, cfg in CLUSTERS.items()
-    }
-
+    return round(0.7 * carbon_norm + 0.3 * cost_norm, 4)
 
 @app.post("/clusters/{cluster_name}/carbon")
-def set_carbon(cluster_name: str, carbon_g_per_kwh: float):
+def update_carbon(cluster_name: str, carbon_g_per_kwh: float):
     if cluster_name not in CLUSTERS:
         return {"error": "unknown cluster"}
     CLUSTERS[cluster_name]["carbon_g_per_kwh"] = carbon_g_per_kwh
     return {
         "cluster": cluster_name,
         "carbon_g_per_kwh": carbon_g_per_kwh,
-        "score": round(score_cluster(CLUSTERS[cluster_name]), 4),
+        "score": score_cluster(CLUSTERS[cluster_name]),
+    }
+
+@app.post("/route")
+async def route_request(req: RouteRequest):
+    best_name = min(CLUSTERS, key=lambda k: score_cluster(CLUSTERS[k]))
+    best_cfg = CLUSTERS[best_name]
+    best_score = score_cluster(best_cfg)
+
+    start = time.perf_counter()
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(best_cfg["url"], json={"prompt": req.prompt})
+        resp.raise_for_status()
+        backend_data = resp.json()
+
+    METRICS[best_name]["requests"] += 1
+    METRICS[best_name]["total_score"] = round(
+        METRICS[best_name]["total_score"] + best_score, 4
+    )
+
+    return {
+        "selected_cluster": best_name,
+        "score": best_score,
+        "elapsed_ms": round((time.perf_counter() - start) * 1000, 1),
+        "backend_response": backend_data,
+    }
+
+@app.get("/metrics")
+def get_metrics():
+    return {
+        "clusters": METRICS,
+        "current_carbon": {k: v["carbon_g_per_kwh"] for k, v in CLUSTERS.items()},
     }
