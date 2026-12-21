@@ -1,0 +1,27 @@
+﻿services:
+  router:
+    build:
+      context: .
+      dockerfile: services/router/Dockerfile
+    container_name: carbon-router
+    ports:
+      - "8001:8001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      CLUSTER_A_URL: "http://host.docker.internal:18081/infer"
+      CLUSTER_B_URL: "http://host.docker.internal:18082/infer"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: carbon-prometheus
+    ports:
+      - "9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - router
+    restart: unless-stopped
