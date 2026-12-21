@@ -1,0 +1,27 @@
+﻿name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check Python syntax
+        run: python -m py_compile services/router/router.py
+      - name: Validate YAML manifests
+        run: |
+          python - <<'EOF'
+          import glob, yaml
+          for path in glob.glob("k8s/*.yaml") + glob.glob("monitoring/*.yml") + ["docker-compose.yml"]:
+              with open(path, "r", encoding="utf-8") as f:
+                  list(yaml.safe_load_all(f))
+              print("OK:", path)
+          EOF
