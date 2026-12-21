@@ -2,6 +2,7 @@
 import time
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Carbon- & Cost-Aware AI Router")
@@ -73,3 +74,28 @@ def get_metrics():
         "clusters": METRICS,
         "current_carbon": {k: v["carbon_g_per_kwh"] for k, v in CLUSTERS.items()},
     }
+
+@app.get("/metrics/prom", response_class=PlainTextResponse)
+def get_metrics_prom():
+    lines = [
+        "# HELP router_requests_total Total routed inference requests per cluster",
+        "# TYPE router_requests_total counter",
+    ]
+    for name, data in METRICS.items():
+        lines.append(f'router_requests_total{{cluster="{name}"}} {data["requests"]}')
+
+    lines += [
+        "# HELP router_score_sum Cumulative routing score per cluster",
+        "# TYPE router_score_sum counter",
+    ]
+    for name, data in METRICS.items():
+        lines.append(f'router_score_sum{{cluster="{name}"}} {data["total_score"]}')
+
+    lines += [
+        "# HELP router_carbon_g_per_kwh Current carbon intensity per cluster",
+        "# TYPE router_carbon_g_per_kwh gauge",
+    ]
+    for name, cfg in CLUSTERS.items():
+        lines.append(f'router_carbon_g_per_kwh{{cluster="{name}"}} {cfg["carbon_g_per_kwh"]}')
+
+    return "\n".join(lines) + "\n"
